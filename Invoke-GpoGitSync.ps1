@@ -1059,7 +1059,7 @@ function Get-GpoLinksFromFile {
             return $null
         }
 
-        $parsed = $jsonContent | ConvertFrom-Json -Depth 20
+        $parsed = $jsonContent | ConvertFrom-Json
         return $parsed
     }
     catch {
@@ -1811,7 +1811,7 @@ try {
         try {
             $rawState = Get-Content -LiteralPath $stateFileAbsPath -Raw -Encoding UTF8
             if (-not [string]::IsNullOrWhiteSpace($rawState)) {
-                $parsed = $rawState | ConvertFrom-Json -Depth 20
+                $parsed = $rawState | ConvertFrom-Json
                 if ($parsed.Gpos) {
                     $gposOrdered = [ordered]@{}
                     foreach ($prop in $parsed.Gpos.PSObject.Properties | Sort-Object -Property Name) {
