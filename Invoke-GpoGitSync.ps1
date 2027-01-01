@@ -532,7 +532,8 @@ function ConvertTo-GpoSecurityEntries {
     $levels = @{
         0x20014 = 'Read'
         0x20037 = 'Edit'
-        0xF007F = 'EditDeleteModifySecurity'
+        0xF0037 = 'EditDeleteModifySecurity' # Set by GPMC
+        0xF007F = 'EditDeleteModifySecurity' # Default on a new GPO
     }
 
     $entries = @(

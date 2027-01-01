@@ -163,6 +163,8 @@ Not detected:
 * Permissions changed only on the SYSVOL folder
 * Changed owner
 
+The service account needs to keep read access to every GPO. If it loses access, for example when Authenticated Users is removed, the GPO might be reported as deleted.
+
 ## Output
 
 * `README.md` summary and link to last 25 reports
