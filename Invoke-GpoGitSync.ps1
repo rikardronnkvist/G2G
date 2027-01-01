@@ -23,6 +23,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Windows PowerShell 5.1 adds a Count property to arrays, which makes ConvertTo-Json write them as {value, Count}.
+Get-TypeData -TypeName System.Array | Remove-TypeData
+
 $script:ExitCode = 0
 
 function Write-Log {
@@ -1059,7 +1062,7 @@ function Get-GpoLinksFromFile {
             return $null
         }
 
-        $parsed = $jsonContent | ConvertFrom-Json -Depth 20
+        $parsed = $jsonContent | ConvertFrom-Json
         return $parsed
     }
     catch {
@@ -1811,7 +1814,7 @@ try {
         try {
             $rawState = Get-Content -LiteralPath $stateFileAbsPath -Raw -Encoding UTF8
             if (-not [string]::IsNullOrWhiteSpace($rawState)) {
-                $parsed = $rawState | ConvertFrom-Json -Depth 20
+                $parsed = $rawState | ConvertFrom-Json
                 if ($parsed.Gpos) {
                     $gposOrdered = [ordered]@{}
                     foreach ($prop in $parsed.Gpos.PSObject.Properties | Sort-Object -Property Name) {
