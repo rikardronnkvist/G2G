@@ -23,6 +23,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Windows PowerShell 5.1 adds a Count property to arrays, which makes ConvertTo-Json write them as {value, Count}.
+Get-TypeData -TypeName System.Array | Remove-TypeData
+
 $script:ExitCode = 0
 
 function Write-Log {
