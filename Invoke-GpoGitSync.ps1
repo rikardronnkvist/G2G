@@ -527,6 +527,14 @@ function ConvertTo-GpoSecurityEntries {
     $applyGroupPolicyGuid = 'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
     $emptyGuid = [guid]::Empty.ToString()
 
+    # Same levels as Get-GPPermission. ListObject (0x80) is ignored, because GPMC leaves it out
+    # while the default permissions on a new GPO include it.
+    $levels = @{
+        0x20014 = 'Read'
+        0x20037 = 'Edit'
+        0xF007F = 'EditDeleteModifySecurity'
+    }
+
     $entries = @(
         foreach ($rule in $AccessRules) {
             $sid = [string]$rule.IdentityReference.Value
@@ -545,7 +553,8 @@ function ConvertTo-GpoSecurityEntries {
                 $permission = 'Apply'
             }
             else {
-                $permission = if ($rights -eq 'GenericRead') { 'Read' } else { $rights }
+                $level = [int]$rule.ActiveDirectoryRights -band (-bnot 0x80)
+                $permission = if ($levels.ContainsKey($level)) { $levels[$level] } else { $rights -replace ', ', '/' }
                 if ($objectType -ne $emptyGuid) { $permission += " {$objectType}" }
             }
 
