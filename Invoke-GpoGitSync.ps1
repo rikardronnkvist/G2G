@@ -27,6 +27,7 @@ $ErrorActionPreference = 'Stop'
 Get-TypeData -TypeName System.Array | Remove-TypeData
 
 $script:ExitCode = 0
+$script:SidNameCache = @{}
 
 function Write-Log {
     param(
@@ -518,6 +519,104 @@ function Get-GpoSnapshotEntry {
         GpoStatus = [string]$Gpo.GpoStatus
         WmiFilter = $wmi
     }
+}
+
+function ConvertTo-GpoSecurityEntries {
+    param([Parameter(Mandatory = $true)][object]$AccessRules)
+
+    $applyGroupPolicyGuid = 'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
+    $emptyGuid = [guid]::Empty.ToString()
+
+    $entries = @(
+        foreach ($rule in $AccessRules) {
+            $sid = [string]$rule.IdentityReference.Value
+            if (-not $script:SidNameCache.ContainsKey($sid)) {
+                try {
+                    $script:SidNameCache[$sid] = [string]$rule.IdentityReference.Translate([System.Security.Principal.NTAccount]).Value
+                }
+                catch {
+                    $script:SidNameCache[$sid] = $sid
+                }
+            }
+
+            $rights = [string]$rule.ActiveDirectoryRights
+            $objectType = [string]$rule.ObjectType
+            if ($rights -eq 'ExtendedRight' -and $objectType -eq $applyGroupPolicyGuid) {
+                $permission = 'Apply'
+            }
+            else {
+                $permission = if ($rights -eq 'GenericRead') { 'Read' } else { $rights }
+                if ($objectType -ne $emptyGuid) { $permission += " {$objectType}" }
+            }
+
+            # GPMC writes ACEs that apply to the GPO and everything below it. Show anything else.
+            if ([string]$rule.InheritanceType -ne 'All') { $permission += " [$($rule.InheritanceType)]" }
+            if ([string]$rule.InheritedObjectType -ne $emptyGuid) { $permission += " [$($rule.InheritedObjectType)]" }
+            if ($rule.IsInherited) { $permission += ' [inherited]' }
+
+            [pscustomobject]@{
+                Sid = $sid
+                Name = $script:SidNameCache[$sid]
+                Access = [string]$rule.AccessControlType
+                Permission = $permission
+            }
+        }
+    )
+
+    return @($entries | Sort-Object -Property Sid, Access, Permission -Unique)
+}
+
+function Get-GpoSecurityByGuid {
+    param(
+        [Parameter(Mandatory = $true)][string]$DomainDistinguishedName,
+        [Parameter(Mandatory = $true)][string]$Server
+    )
+
+    $params = @{
+        SearchBase = "CN=Policies,CN=System,$DomainDistinguishedName"
+        SearchScope = 'OneLevel'
+        LDAPFilter = '(objectClass=groupPolicyContainer)'
+        Properties = @('nTSecurityDescriptor')
+        Server = $Server
+        ErrorAction = 'Stop'
+    }
+
+    $securityByGuid = @{}
+    foreach ($container in @(Get-ADObject @params)) {
+        $descriptor = Get-PropertyValue -Object $container -Name 'nTSecurityDescriptor'
+        if ($null -eq $descriptor) { continue }
+
+        $rules = $descriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+        $securityByGuid[(Normalize-GuidString -GuidValue $container.Name)] = @(ConvertTo-GpoSecurityEntries -AccessRules $rules)
+    }
+
+    return $securityByGuid
+}
+
+function Get-GpoSecurityDiff {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Previous,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Current
+    )
+
+    # Compare on SID, so that a renamed group is not reported as a change.
+    $previousKeys = @($Previous | ForEach-Object { "$($_.Sid)|$($_.Access)|$($_.Permission)" })
+    $currentKeys = @($Current | ForEach-Object { "$($_.Sid)|$($_.Access)|$($_.Permission)" })
+
+    $parts = @(
+        foreach ($entry in $Current) {
+            if ($previousKeys -notcontains "$($entry.Sid)|$($entry.Access)|$($entry.Permission)") {
+                "+$(if ($entry.Access -eq 'Deny') { 'Deny ' })$($entry.Permission) $($entry.Name)"
+            }
+        }
+        foreach ($entry in $Previous) {
+            if ($currentKeys -notcontains "$($entry.Sid)|$($entry.Access)|$($entry.Permission)") {
+                "-$(if ($entry.Access -eq 'Deny') { 'Deny ' })$($entry.Permission) $($entry.Name)"
+            }
+        }
+    )
+
+    return ($parts -join ', ')
 }
 
 function Export-GpoArtifacts {
@@ -1890,9 +1989,36 @@ try {
             Fail -Message "Failed to enumerate GPOs in domain '$domainDnsRoot'. Verify permissions. $($_.Exception.Message)" -Code 11
         }
 
+        # Use the PDC emulator, like Get-GPO does, so that replication delays do not show up as changes.
+        $securityByGuid = @{}
+        try {
+            $securityByGuid = Get-GpoSecurityByGuid -DomainDistinguishedName $domain.DistinguishedName -Server $domain.PDCEmulator
+        }
+        catch {
+            Fail -Message "Failed to read GPO security in domain '$domainDnsRoot'. $($_.Exception.Message)" -Code 11
+        }
+
         foreach ($gpo in $domainGpos) {
             $entry = Get-GpoSnapshotEntry -Gpo $gpo -DomainDnsRoot $domainDnsRoot -DomainDistinguishedName $domain.DistinguishedName -CompleteForestScan:$CompleteForest
             $entryKey = Get-GpoStateKey -Guid $entry.Guid -DomainDnsRoot $domainDnsRoot -ForestScoped:$CompleteForest
+
+            $security = $null
+            if ($securityByGuid.ContainsKey($entry.Guid)) {
+                $security = $securityByGuid[$entry.Guid]
+            }
+            else {
+                Write-Log -Message "Could not read security for GPO $entryKey, $($entry.DisplayName). Keeping the last known value." -Level 'WARN'
+                if ($previousState.Gpos.Contains($entryKey)) {
+                    $security = Get-PropertyValue -Object $previousState.Gpos[$entryKey] -Name 'Security'
+                }
+            }
+            if ($null -ne $security) {
+                # ConvertTo-StableJson needs dictionaries, not custom objects.
+                $entry['Security'] = @($security | ForEach-Object {
+                        [ordered]@{ Sid = $_.Sid; Name = $_.Name; Access = $_.Access; Permission = $_.Permission }
+                    })
+            }
+
             $currentSnapshotByKey[$entryKey] = $entry
             $currentGposByKey[$entryKey] = $gpo
         }
@@ -1984,7 +2110,16 @@ try {
         $currentReportAliasToStateKey = [string](Get-PropertyValue -Object $current -Name 'ReportAliasToStateKey')
         $reportAliasChanged = ($previousReportAliasToStateKey -ne $currentReportAliasToStateKey)
 
-        if ($versionChanged -or $statusChanged -or $wmiChanged -or $reportAliasChanged) {
+        # State files from before security tracking have no Security. Save it without reporting a change.
+        $securityDiff = ''
+        $previousSecurity = Get-PropertyValue -Object $previous -Name 'Security'
+        $currentSecurity = Get-PropertyValue -Object $current -Name 'Security'
+        if ($null -ne $previousSecurity -and $null -ne $currentSecurity) {
+            $securityDiff = Get-GpoSecurityDiff -Previous @($previousSecurity) -Current @($currentSecurity)
+        }
+        $securityChanged = ($securityDiff -ne '')
+
+        if ($versionChanged -or $statusChanged -or $wmiChanged -or $securityChanged -or $reportAliasChanged) {
             $detailParts = @()
             if ($versionChanged) {
                 $detailParts += "Versions $(Get-GpoVersionString -GpoLike $previous) -> $(Get-GpoVersionString -GpoLike $current)"
@@ -1994,6 +2129,9 @@ try {
             }
             if ($wmiChanged) {
                 $detailParts += 'WMI filter changed'
+            }
+            if ($securityChanged) {
+                $detailParts += "Security: $securityDiff"
             }
             if ($reportAliasChanged) {
                 if ([string]::IsNullOrWhiteSpace($currentReportAliasToStateKey)) {

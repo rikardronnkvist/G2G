@@ -136,7 +136,7 @@ While it does not attempt to fully replace AGPM’s approval and editing workflo
 * Query the current AD domain, or every domain in the current forest when `-CompleteForest` is used, enumerate all GPOs, and build a normalized snapshot.
 * Compare the current GPO snapshot with the previous state to detect:
    - new GPOs
-   - changed GPOs by version, status, or assigned WMI filter
+   - changed GPOs by version, status, security (permissions), or assigned WMI filter
    - deleted GPOs
 * Query AD containers in each scanned domain and collect GPO link information for the domain root and OUs.
 * Export the current WMI filter snapshot, compare it with the previous run, and detect new, changed, or deleted filters.
@@ -150,6 +150,18 @@ While it does not attempt to fully replace AGPM’s approval and editing workflo
    - `-DisableGIT` was used
    - the target path is not a git repository
 * If git is enabled and changes exist, run `git checkout`, `git pull --ff-only`, `git add -A`, `git commit`, and `git push`.
+
+## Security changes
+
+Permission changes on a GPO, such as security filtering (Apply), do not change the GPO version. They are detected by reading the permissions on the GPO object in Active Directory, and reported like `Security: +Apply CONTOSO\Pilot-Clients, -Apply NT AUTHORITY\Authenticated Users`.
+
+The first run after upgrading from a version without security tracking saves the current permissions without reporting them as changes.
+
+Not detected:
+
+* Changed membership in a group that is used for security filtering
+* Permissions changed only on the SYSVOL folder
+* Changed owner
 
 ## Output
 
